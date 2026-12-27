@@ -1,0 +1,15 @@
+*.exe
+*.pdb
+*.log
+*.user
+*.zip
+*.sha256
+.vs/
+bin/
+obj/
+work/
+dist/
+src/Drops/
+*.txt
+Thumbs.db
+Desktop.ini
