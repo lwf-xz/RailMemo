@@ -56,7 +56,12 @@ static partial class ScreenReader {
     }
     // The guide book stays between Warp and the bag when the pass disappears.
     // Use strokes and gaps shared by the two local captures. Ignore the badge.
-    internal const int GuideX=1420,GuideY=41;
+    internal static readonly Point GuideIcon=new Point(1420,41),PassIcon=new Point(1274,41);
+    // The pass can disappear between seasons. Require its own crest and
+    // the neighbouring Warp and bag shapes before exposing this position.
+    internal static bool PassButton(Bitmap b){
+        return Shape(b,PassIcon.X-24,PassIcon.Y-24,1) && Shape(b,1323,17,2) && Shape(b,1470,17,3);
+    }
     static readonly ushort[] bookInk={0,0x1FF0,0x07F0,0x07F0,0x0730,0x0600,0x0731,0x0732,
         0x07E0,0x0210,0x0780,0x7F30,0x0670,0x00F0,0x1000,0};
     static readonly ushort[] bookGap={0xFFE0,0xE000,0xE000,0xE000,0xE000,0xE1E0,0xE082,0x8005,
@@ -66,7 +71,7 @@ static partial class ScreenReader {
         for(int j=0;j<16;j++)for(int i=0;i<16;i++){
             int bit=32768>>i;
             if(((bookInk[j]|bookGap[j])&bit)==0)continue;
-            Color c=b.GetPixel(GuideX-23+3*i,GuideY-23+3*j);
+            Color c=b.GetPixel(GuideIcon.X-23+3*i,GuideIcon.Y-23+3*j);
             int v=Math.Min(c.R,Math.Min(c.G,c.B));
             if((bookInk[j]&bit)!=0){ink+=v;if(v>160)white++;}
             else {gap+=v;if(v<155)dark++;}

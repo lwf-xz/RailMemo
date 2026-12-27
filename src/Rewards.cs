@@ -60,17 +60,36 @@ static partial class ScreenReader {
             return new State(Page.Assignment,Regex.IsMatch(lower+center,"委托派遣中|暂无可领取|暂无奖励")?
                 "当前无可领取奖励":"未见可用的领取奖励按钮");
         }
-        // Look for an actual phone app grid, not an isolated word in another menu.
+        return Phone(b)??new State(Page.Unknown,"等待实训、手机菜单或委托页");
+    }
+    static Point AppButton(Ink[] apps,params string[] names){
+        var matches=apps.Where(a=>names.Contains(a.Text)).ToArray();
+        if(matches.Length!=1)return Point.Empty;
+        var label=matches[0];
+        if(label.X<=935 || label.X>=1660 || label.Y<=235 || label.Y>=987)return Point.Empty;
+        return new Point(label.X,label.Y-39);
+    }
+    // Do not assume the phone wallpaper, app order or season. Require several
+    // independent app labels in the grid, then one unambiguous target.
+    static State Phone(Bitmap b){
+        State phone=null;
+        int best=-1;
         foreach(int scale in new[]{1,2}){
-            var apps=Lines(b,900,170,787,821,scale);
-            int labels=apps.Where(a=>Regex.IsMatch(a.Text,@"^(背包|任务|好友|智库|成就|角色|跃迁|队伍编成|短信|商店|旅情事记|书架|教程|合成|星际和平指南|地图|无名勋礼|活动|拍照)$"))
+            var apps=Lines(b,900,170,787,821,scale).ToArray();
+            int labels=apps.Where(a=>Regex.IsMatch(a.Text,@"^(背包|任务|好友|智库|成就|角色|跃迁|队伍编成|短信|商店|旅情事记|书架|教程|合成|星际和平指南|指南|地图|无名勋礼|活动|拍照|委托)$"))
                 .Select(a=>a.Text).Distinct().Count();
-            if(labels<3)continue;
-            var matches=apps.Where(a=>a.Text=="委托" && a.X>935 && a.X<1660 && a.Y>235 && a.Y<987).ToArray();
-            if(matches.Length==1)return new State(Page.Phone){ClaimX=matches[0].X,ClaimY=matches[0].Y-39};
-            if(scale==2)return new State(Page.Phone,"未找到委托图标");
+            if(labels<4)continue;
+            var guide=AppButton(apps,"星际和平指南","指南");
+            var pass=AppButton(apps,"无名勋礼");
+            var assignment=AppButton(apps,"委托");
+            int found=(guide.IsEmpty?0:1)+(pass.IsEmpty?0:1)+(assignment.IsEmpty?0:1);
+            if(found<=best)continue;
+            phone=new State(Page.Phone){GuideButton=guide,PassButton=pass};
+            if(!assignment.IsEmpty){phone.ClaimX=assignment.X;phone.ClaimY=assignment.Y;}
+            best=found;
+            if(best==3)break;
         }
-        return new State(Page.Unknown,"等待实训、手机菜单或委托页");
+        return phone;
     }
     static State Training(Bitmap b){
         var s=new State(Page.Daily);

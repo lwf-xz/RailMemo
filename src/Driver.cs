@@ -104,7 +104,7 @@ sealed class Driver : ILink,IDisposable {
         var version=g.InstalledVersion();
         Check(version.Length>0,"未能读取游戏版本，请检查游戏目录的 config.ini。");
         Check(version==Game.Supported,"检测到国服 "+version+"，本版助手支持 "+Game.Supported+"，请更新助手。");
-        Check(Vision.Available,"Windows 缺少简体中文文字识别。");
+        Check(Vision.Available,"Windows 缺少简体中文 OCR。请安装简体中文的文字识别功能，重启助手后再试。");
         return "国服 "+Game.Supported+"   ·   中文识别可用";
     }
     void Launch(){
@@ -125,6 +125,7 @@ sealed class Driver : ILink,IDisposable {
             bool tried=false;
             string reason="等待游戏窗口就绪";
             int matched=0;
+            var wrongSize=new Stopwatch();
             while(timer.Elapsed.TotalSeconds<110){
                 Pause(240,false);
                 client.Refresh();
@@ -141,8 +142,16 @@ sealed class Driver : ILink,IDisposable {
                 try{candidate=Desktop.Bounds(game,win);}
                 catch(InvalidOperationException ex){reason=ex.Message;matched=0;continue;}
                 if(candidate.Width<1280 || Math.Abs((double)candidate.Width/candidate.Height-1.6)>.005){
-                    reason="请将游戏调到主屏 16∶10，例如 2560 × 1600。";matched=0;continue;
+                    reason="游戏客户区为 "+candidate.Width+" × "+candidate.Height+"。请在主屏选择 16∶10，宽度至少 1280，例如 1280 × 800 窗口。";
+                    if(!wrongSize.IsRunning || box!=candidate || window!=win){
+                        wrongSize.Restart();box=candidate;window=win;
+                        Report(0,reason);
+                    }
+                    // Allow the launch splash to resize, but avoid a 110 s wait on a fixed 16:9 client.
+                    Check(wrongSize.Elapsed.TotalSeconds<(fresh?25:6),reason);
+                    matched=0;continue;
                 }
+                wrongSize.Reset();
                 if(win==window && box==candidate)matched++;else matched=0;
                 box=candidate;window=win;
                 if(matched>=4){
@@ -156,7 +165,7 @@ sealed class Driver : ILink,IDisposable {
     }
     public string Run(bool honorOnly=false){
         plan.RequireRunnable();
-        Write("v1.0.0  "+(plan.Check?"检查":"日常")+"  "+plan.T.Key+"  "+plan.Label+
+        Write("v1.0.1  "+(plan.Check?"检查":"日常")+"  "+plan.T.Key+"  "+plan.Label+
             (plan.IncludePass?"  ·  实训和无名勋礼":"  ·  仅每日实训（勋礼关闭）")+(plan.Check?"":plan.ExitAfter?"  ·  领奖后退出":"  ·  保留游戏"));
         try{
             Launch();
@@ -269,10 +278,10 @@ sealed class Driver : ILink,IDisposable {
                 case Command.EnableAuto:if(phase==Phase.Combat && now.Page==Page.Manual)return 2000;break;
                 case Command.Challenge:case Command.SelectCategory:case Command.SelectRow:case Command.Leave:return 3200;
                 case Command.Plus:case Command.Minus:if(now.Runs==from.Runs)return 2100;break;
-                case Command.OpenGuide:case Command.ScanGuide:case Command.ClickGuide:
+                case Command.OpenGuide:
                 case Command.OpenPass:case Command.OpenPhone:return 3000;
                 case Command.ToAssignment:case Command.ClaimAssignment:return 3600;
-                case Command.CloseGuide:case Command.ToggleGuide:case Command.ScanBack:
+                case Command.CloseGuide:case Command.ScanBack:
                 case Command.ToDaily:case Command.ToIndex:case Command.Tasks:case Command.Levels:case Command.Back:return 2400;
                 case Command.Card:case Command.Gift:
                     if(phase==Phase.Training && from.SameDailyTarget(now)){
@@ -288,10 +297,12 @@ sealed class Driver : ILink,IDisposable {
         if(phase==Phase.Login && action==Command.Dismiss && now.Page==Page.World)return 1200;
         if(now.Page==Page.World && action==Command.Leave)return 2100;
         if(now.Page==Page.World && (action==Command.Back || action==Command.CloseGuide ||
-            action==Command.ToggleGuide || action==Command.ScanBack))return 1750;
+            action==Command.ScanBack))return 1750;
+        if(now.Page==Page.Warp)return 1100;
+        if(now.Page==Page.Phone)return now.ClaimX<0 && now.GuideButton.IsEmpty && now.PassButton.IsEmpty?1800:700;
         if(phase==Phase.Training){
             if(action==Command.ToAssignment && now.Page==Page.World)return 2500;
-            if(now.Page==Page.Phone || now.Page==Page.Assignment)return now.ClaimX<0?1700:400;
+            if(now.Page==Page.Assignment)return now.ClaimX<0?1700:400;
             if(now.Page==Page.Daily && now.Card<0)
                 return now.Unclear || action==Command.Dismiss?1700:now.Gift<0?1100:600;
         }
@@ -338,13 +349,13 @@ sealed class Driver : ILink,IDisposable {
             // confirmed Auto, require a much longer unbroken grey interval.
             int hold=wasAuto && now.Page==Page.Manual?2500:HoldMs(current,action,from,now);
             if(allowed.Contains(now.Page) && same && timer.ElapsedMilliseconds-since>=hold){
-                // A click fallback needs the book on both frames, even when
-                // other HUD cues were enough to establish the world.
-                if(now.Page==Page.World)now.GuideIcon=prior.GuideIcon && now.GuideIcon;
+                if(now.Page==Page.World || now.Page==Page.Phone)now.VerifyButtons(prior);
                 stable=now;
                 if(now.Page!=Page.Auto)Write("核实  "+(now.Page==Page.Daily && current==Phase.Training?
                     "每日实训 · "+now.DailyDescription:now.ToString())+
-                    (now.Page==Page.World?(now.GuideIcon?" · 指南图标已确认":" · 指南图标未读清"):""));
+                    (now.Page==Page.World || now.Page==Page.Phone?
+                        (now.GuideButton.IsEmpty?" · 指南未读清":" · 指南已确认")+
+                        (now.PassButton.IsEmpty?" · 勋礼未读清":" · 勋礼已确认"):""));
                 return now;
             }
             prior=now;
@@ -375,7 +386,7 @@ sealed class Driver : ILink,IDisposable {
         Check(SendInput(1,new[]{up},InputSize)==1,"Windows 未接受松开操作，已停止。");
     }
     static string KeyName(ushort vk){
-        return vk==114?"F3":vk==113?"F2":vk==27?"Esc":vk==86?"V":vk==164?"左 Alt":"按键 "+vk;
+        return vk==27?"Esc":vk==164?"左 Alt":"按键 "+vk;
     }
     void CheckReleased(ushort vk,ushort scan){
         // The async state can lag briefly. Do not infer which device caused it.
@@ -398,7 +409,7 @@ sealed class Driver : ILink,IDisposable {
                 focus.Begin(elapsed.ElapsedMilliseconds);
             }
         }else Send(press);
-        try{Thread.Sleep(press.type==1 && press.keyboard.scan==0x3d?160:85);}
+        try{Thread.Sleep(85);}
         finally{
             Release(release);
         }
@@ -410,17 +421,18 @@ sealed class Driver : ILink,IDisposable {
         Send(new Input{x=p.X*65536/Desktop.Primary.Width+1,y=p.Y*65536/Desktop.Primary.Height+1,flags=0x8001});
         return p;
     }
-    void Pointer(Point p){
+    void Pointer(Point p){Check(TryPointer(p),"无法定位目标，未点击。");}
+    bool TryPointer(Point p){
         Point q;
         for(int attempt=0;attempt<Flow.MaxAttempts;attempt++){
             Guard();
-            if(GetCursorPos(out q) && Math.Abs(p.X-q.X)<=2 && Math.Abs(p.Y-q.Y)<=2 && WindowFromPoint(q)==window)return;
+            if(GetCursorPos(out q) && Math.Abs(p.X-q.X)<=2 && Math.Abs(p.Y-q.Y)<=2 && WindowFromPoint(q)==window)return true;
             if(attempt+1==Flow.MaxAttempts)break;
             Check(box.Contains(p) && WindowFromPoint(p)==window,"目标被遮挡。");
             Send(new Input{x=p.X*65536/Desktop.Primary.Width+1,y=p.Y*65536/Desktop.Primary.Height+1,flags=0x8001});
             Pause(55);
         }
-        throw new InvalidOperationException("无法定位目标，未点击。");
+        return false;
     }
     // The source page was already stable. A mismatch breaks the streak:
     // require two fresh matches before authorizing a single input. Never
@@ -535,19 +547,16 @@ sealed class Driver : ILink,IDisposable {
             Write("自动开关已变化，跳过输入并重新识别  "+fresh);
             return false;
         }
-        if(attempt==1 || attempt==2){
-            // The game defaults to V. Use either the virtual key or its physical
-            // scan code, never both in one attempt.
-            if(attempt==1)TapKey(86);
-            else TapKey(86,0x2f);
-            Write(attempt==1?"已按 V，等待金色开关":"已按 V 键扫描码，等待金色开关");
-        }else{
-            Point p=Move(1565,43);
-            Pause(130);Pointer(p);
-            Tap(new Input{flags=2},new Input{flags=4});
-            Write("已点击右上角自动战斗，等待金色开关");
-            Pause(280);Move(949,181);
+        Point p=Move(1565,43);
+        Pause(130);
+        if(Read().Page!=Page.Manual){
+            Write("移动鼠标后自动战斗状态已变化，未点击");
+            Move(949,181);return false;
         }
+        Pointer(p);
+        Tap(new Input{flags=2},new Input{flags=4});
+        Write("已点击右上角自动战斗，等待金色开关");
+        Pause(280);Move(949,181);
         lastAction=Command.EnableAuto;beforeAction=expected;
         Pause(1750);
         return true;
@@ -607,86 +616,61 @@ sealed class Driver : ILink,IDisposable {
         Write((command==Command.ToAssignment?"已点击委托入口":"已点击委托的领取奖励")+"  "+x+" / "+y);
         Pause(280);Move(949,181);Pause(780);
     }
-    void OpenGuide(State expected,Command command){
-        Check(expected.Page==Page.World && (phase==Phase.Training || phase==Phase.Guide),"不在打开指南的阶段。");
-        if(Down(114)){
-            Write("操作前 F3 处于按下状态，先等待松开，再重新核对画面");
-            for(int n=0;n<12 && Down(114);n++)Pause(60);
+    void OpenMenu(State expected,Command command){
+        bool pass=command==Command.OpenPass;
+        string name=pass?"无名勋礼":"星际和平指南";
+        Check(pass?phase==Phase.Pass && plan.IncludePass:phase==Phase.Training || phase==Phase.Guide,
+              "不在打开"+name+"的阶段。");
+        Check(expected.MatchesAction(expected,command),"没有核实"+name+"图标。");
+        bool world=expected.Page==Page.World;
+        var button=expected.MenuButton(command);
+        if(!expected.MatchesAction(Fresh(),command)){
+            Write("入口已变化，跳过点击并重新识别");return;
         }
-        var fresh=Fresh();
-        if(!expected.MatchesAction(fresh,command)){
-            Write("指南操作前画面已变，跳过输入，重新核对 "+fresh);
-            return;
+        if(world){
+            Check(!Down(164) && !Down(165),"Alt 已处于按下状态，取消点击。");
+            Send(Input.Key(164,0x38,false));
         }
-        if(Down(114)){
-            Write("F3 尚未松开，本次未发按键或点击，继续核对指南");
-            return;
-        }
-        if(command==Command.ClickGuide){
-            ClickGuideIcon(expected);
-        }else{
-            if(command==Command.ScanGuide){
-                TapKey(114,0x3d);
-                Write("已发送 F3 扫描码，等待指南");
-            }else{
-                TapKey(114);
-                Write("已发送 F3，等待指南");
-            }
-        }
-        Pause(710);
-    }
-    void ClickGuideIcon(State expected){
-        Check(expected.Page==Page.World && expected.GuideIcon,"缺少稳定的指南图标。");
-        Guard();
-        Check(!Down(164) && !Down(165),"Alt 已处于按下状态，取消点击。");
-        Send(Input.Key(164,0x38,false));
-
         try{
-            Pause(180);
-            if(!Down(164)){Write("未确认左 Alt，取消点击");return;}
-            var point=Move(ScreenReader.GuideX,ScreenReader.GuideY);
-            Pause(130);
-            var live=Read();
-            if(!expected.MatchesAction(live,Command.ClickGuide) || !Down(164)){
-                Write("指南图标或主界面已变化，不再点击 "+live);
-                return;
+            if(world){
+                Pause(180);
+                if(!Down(164)){Write("未确认左 Alt，取消点击");return;}
             }
-            Pointer(point);
+            var point=Move(button.X,button.Y);
+            Pause(130);
+            if(!expected.MatchesAction(Read(),command) || (world && !Down(164))){
+                Write(name+"图标或页面已变化，取消点击");return;
+            }
+            if(!TryPointer(point)){
+                Write("鼠标未到达"+name+"入口，未点击");return;
+            }
             Tap(new Input{flags=2},new Input{flags=4});
-            Write("已按住左 Alt 点击右上角指南图标，等待指南");
+            Write("已点击"+(world?"主界面":"手机菜单的")+name+"图标");
         }finally{
-            // Release our modifier even if F12, focus loss or a failed recheck
-            // canceled the click. Do not issue any other input on cancellation.
-            Release(Input.Key(164,0x38,true));CheckReleased(164,0x38);
+            if(world){
+                Release(Input.Key(164,0x38,true));CheckReleased(164,0x38);
+            }
         }
+        Pause(820);
     }
     public void Act(State s,Command c){
         Check(stable==s && (!plan.Check||Flow.PreviewAllowed(c)),"缺少稳定画面或本次为检查模式。");
         stable=null;
         Guard();
         lastAction=c;beforeAction=s;
-        if(c==Command.OpenGuide || c==Command.ScanGuide || c==Command.ClickGuide){OpenGuide(s,c);return;}
         if(!plan.IncludePass)Check(c!=Command.OpenPass && c!=Command.Tasks && c!=Command.Levels &&
             c!=Command.Collect,"本轮不操作勋礼。");
+        if(c==Command.OpenGuide || c==Command.OpenPass){OpenMenu(s,c);return;}
         if(phase==Phase.Login && c==Command.Dismiss){DismissLogin(s);return;}
         Check(c!=Command.EnableAuto,"自动开关需要独立复核。");
-        if(s.Page==Page.Daily && (c==Command.CloseGuide || c==Command.Back || c==Command.ToggleGuide || c==Command.ScanBack)){
+        if(s.Page==Page.Daily && c==Command.CloseGuide){
             State live=Fresh();
             if(live.Page!=Page.Daily){Write("实训页面已变化，跳过关闭动作");return;}
-            if(c==Command.CloseGuide){
-                if(live.CloseX<0 || s.CloseX<0 || Math.Abs(live.CloseX-s.CloseX)>5 || Math.Abs(live.CloseY-s.CloseY)>5)return;
-                Point button=Move(live.CloseX,live.CloseY);
-                Pause(140);Pointer(button);
-                Tap(new Input{flags=2},new Input{flags=4});
-                Write("已点击指南右上角关闭按钮");
-            }else if(c==Command.ScanBack){
-                TapKey(27,1);
-                Write("已通过扫描码发送 Esc 关闭指南");
-            }else{
-                ushort code=(ushort)(c==Command.ToggleGuide?114:27);
-                TapKey(code);
-                Write("已发送 "+(code==114?"F3":"Esc")+" 关闭指南");
-            }
+            if(live.CloseX<0 || s.CloseX<0 || Math.Abs(live.CloseX-s.CloseX)>5 || Math.Abs(live.CloseY-s.CloseY)>5)return;
+            Point button=Move(live.CloseX,live.CloseY);
+            Pause(140);Pointer(button);
+            Tap(new Input{flags=2},new Input{flags=4});
+            Write("已点击指南右上角关闭按钮");
             Pause(800);return;
         }
         if(c==Command.ToAssignment || c==Command.ClaimAssignment){AssignmentInput(s,c);return;}
@@ -716,10 +700,12 @@ sealed class Driver : ILink,IDisposable {
             case Command.Enter: if(s.Page==Page.Login){x=717;y=990;}break;
             case Command.Dismiss:
                 if(s.Page==Page.Received||s.Page==Page.LevelUp){x=565;y=858;}break;
-            case Command.OpenPass: if(s.Page==Page.World)key=113;break;
-            case Command.OpenPhone:if(!plan.Check && s.Page==Page.World)key=27;break;
+            case Command.OpenPhone:
+                if(s.Page==Page.World && (phase==Phase.Guide || phase==Phase.Training || phase==Phase.Pass))key=27;
+                break;
+            case Command.ScanBack:
             case Command.Back: if(s.IsGuide||s.IsPass||s.Page==Page.Daily||s.Page==Page.Prep||s.Page==Page.Ended||
-                s.Page==Page.Assignment||s.Page==Page.Phone)key=27;break;
+                s.Page==Page.Assignment||s.Page==Page.Phone||s.Page==Page.Warp)key=27;break;
             case Command.ToIndex: if(s.Page==Page.Daily){x=404;y=241;}break;
             case Command.ToDaily: if(s.IsGuide){x=290;y=241;}break;
             case Command.SelectCategory: if(s.Page==Page.Index && s.Y>=318 && s.Y<820){x=512;y=s.Y;}break;
@@ -748,10 +734,9 @@ sealed class Driver : ILink,IDisposable {
         }
         if(key!=0){
             Recheck(s,c);
-            TapKey(key);
-            if(c==Command.OpenPass)Write("已发送 F2，等待菜单出现");
-            Pause(710);
-            if(c==Command.OpenPass)Move(950,181);
+            TapKey(key,(ushort)(c==Command.ScanBack?1:0));
+            Write(c==Command.OpenPhone?"已按 Esc 打开手机菜单":"已按 Esc 从"+s+"返回");
+            Pause(810);
             return;
         }
         Check(x>0 && y>0 && x<1707 && y<1067,"当前画面禁止该操作。");

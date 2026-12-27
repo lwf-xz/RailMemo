@@ -13,9 +13,9 @@ using System.Windows.Controls;
 
 [assembly: AssemblyTitle("星穹便笺")]
 [assembly: AssemblyProduct("RailMemo")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
 
 enum PriorBattle { None, Unconfirmed, Settled, PendingDaily, PendingPass }
 // Do not preselect another stamina spend after an interrupted submission.
@@ -62,7 +62,7 @@ sealed class RailApp {
     readonly string data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RailDailyLocal");
     Window window;
     CancellationTokenSource stop;
-    bool available,changing;
+    bool available,changing,firstRun;
     PriorBattle previous;
     bool recovery {get{return previous!=PriorBattle.None;}}
     public FrameworkElement View {get{return view;}}
@@ -76,7 +76,8 @@ sealed class RailApp {
         power=UI<ComboBox>("Power");
         detail=UI<TextBlock>("Detail");start=UI<Button>("Start");check=UI<Button>("Check");
         var target=Target.All[0];int budget=-1;
-        if(!preview && File.Exists(Preferences)){
+        firstRun=!preview && !File.Exists(Preferences);
+        if(!preview && !firstRun){
             try{
                 var lines=File.ReadAllLines(Preferences,Encoding.UTF8);
                 var p=new Plan(Target.Get(lines[0]),int.Parse(lines[1]));
@@ -207,6 +208,7 @@ sealed class RailApp {
                 "已选只领奖。战斗结束后可从成功结算页直接开始，不再刷本。",-1,"#108474");
             else if(recovery)Update(title,"当前设置将再次消耗开拓力。若只需继续收尾，请选只领奖。",-1,"#B25125");
             else if(plan.Budget==0)Update("只领奖","本次跳过副本，不会消耗开拓力。按 F12 停止。",-1,"#108474");
+            else if(firstRun)Update("首次使用","建议先选「只领奖」并点「不耗体力检查」。请核对是否勾选领奖后退出。",-1,"#108474");
             else Update("准备就绪","使用当前队伍。登录加载时请保持游戏在前台，按 F12 停止。",-1,"#108474");
         }
     }
@@ -245,6 +247,7 @@ sealed class RailApp {
             Directory.CreateDirectory(data);
             if(!recovery || task.Budget!=0)
                 File.WriteAllLines(Preferences,new[]{task.T.Key,task.Budget.ToString()},Encoding.UTF8);
+            firstRun=false;
             string log=Path.Combine(data,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".log");
             Update(running,"准备切换到崩铁。按 F12 停止。",0,"#108474");
             var cancel=stop.Token;
@@ -291,8 +294,14 @@ sealed class RailApp {
             w.ShowDialog();
         }catch(Exception e){MessageBox.Show(e.Message,"读取记录失败");}
     }
+    internal static void FitView(FrameworkElement root,Size workArea){
+        // WPF work area and the fixed design size are both in device-independent units.
+        double scale=Math.Min(1,Math.Min((workArea.Width-32)/root.Width,(workArea.Height-56)/root.Height));
+        if(scale>0 && scale<1)root.LayoutTransform=new ScaleTransform(scale,scale);
+    }
     public void Show(Application app){
-        window=new Window{Title="星穹便笺  v1.0.0",Content=view,WindowStartupLocation=WindowStartupLocation.CenterScreen,
+        FitView(view,SystemParameters.WorkArea.Size);
+        window=new Window{Title="星穹便笺  v1.0.1",Content=view,WindowStartupLocation=WindowStartupLocation.CenterScreen,
             SizeToContent=SizeToContent.WidthAndHeight,ResizeMode=ResizeMode.CanMinimize,Background=BrushOf("#F2F5F7")};
         window.Closing+=(s,e)=>{if(stop!=null){stop.Cancel();e.Cancel=true;}};
         app.Run(window);
@@ -300,7 +309,7 @@ sealed class RailApp {
     [STAThread] public static int Main(){
         bool first;
         using(var single=new Mutex(true,@"Local\RailDailyLocal_2412",out first)){
-            if(!first){MessageBox.Show("星穹便笺已经打开。若刚更新，请先关闭旧版助手，再打开新版。游戏不用关。","星穹便笺 v1.0.0");return 1;}
+            if(!first){MessageBox.Show("星穹便笺已经打开。若刚更新，请先关闭旧版助手，再打开新版。游戏不用关。","星穹便笺 v1.0.1");return 1;}
             try{
                 var application=new Application();
                 new RailApp().Show(application);

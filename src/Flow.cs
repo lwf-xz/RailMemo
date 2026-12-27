@@ -8,7 +8,7 @@ enum Command {
     Enter, Dismiss, OpenGuide, OpenPass, Back, ToIndex, ToDaily, SelectCategory,
     SearchUp, SearchDown, ScrollUp, ScrollDown, SelectRow, Plus, Minus, Challenge, StartBattle,
     EnableAuto, Leave, Card, Gift, Tasks, Levels, Collect, Exit, OpenPhone, ToAssignment, ClaimAssignment,
-    CloseGuide, ToggleGuide, ScanBack, ScanGuide, ClickGuide
+    CloseGuide, ScanBack
 }
 
 interface ILink {
@@ -51,8 +51,7 @@ sealed class Flow {
         if(c==Command.StartBattle)submitted=true;
     }
     public static bool PreviewAllowed(Command c){
-        return c==Command.CloseGuide || c==Command.ToggleGuide || c==Command.ScanBack ||
-               c==Command.ScanGuide || c==Command.ClickGuide ||
+        return c==Command.CloseGuide || c==Command.ScanBack || c==Command.OpenPhone ||
                c==Command.Enter || c==Command.OpenGuide || c==Command.OpenPass || c==Command.ToIndex ||
                c==Command.Back || c==Command.Tasks || c==Command.Levels || c==Command.ToDaily ||
                c==Command.SearchUp || c==Command.SearchDown || c==Command.ScrollUp || c==Command.ScrollDown ||
@@ -113,7 +112,10 @@ sealed class Flow {
                 timeout=Math.Min(25,60-(int)prompts.Elapsed.TotalSeconds);
                 Require(timeout>0,"登录奖励处理超过 60 秒，已停止点击。");
             }
-            var s=io.Wait(Phase.Login,timeout,Page.World,Page.Login,Page.Monthly,Page.Received,Page.Index,Page.Daily,Page.Tasks,Page.Levels,Page.Ended,Page.Success,Page.Prep);
+            var s=io.Wait(Phase.Login,timeout,Page.World,Page.Login,Page.Monthly,Page.Received,Page.Index,Page.Daily,Page.Tasks,Page.Levels,Page.Ended,Page.Success,Page.Prep,Page.Warp,Page.Phone);
+            if(s.Page==Page.Warp || s.Page==Page.Phone){
+                Tell("当前在"+s+"，先返回角色主界面");BackToWorld(s);return;
+            }
             if(s.Page==Page.Success || s.Page==Page.Prep){
                 Require(!plan.Check && plan.Limit==0,"已在上次结算或副本设置页。请选只领奖继续，未提交挑战。");
                 Tell("只领奖，从"+s+"继续，不发起挑战");
@@ -150,56 +152,76 @@ sealed class Flow {
     // Only repeat reversible navigation. Driver waits for a sustained, verified
     // source page and checks it again just before each input.
     State Navigate(State from,Command command,Phase phase,string label,params Page[] goal){
-        bool hotkey=command==Command.OpenGuide || command==Command.OpenPass;
-        const int limit=MaxAttempts;
         var pages=goal.Concat(new[]{from.Page}).ToArray();
         State current=from;
-        for(int attempt=1;attempt<=limit;attempt++){
-            Command input=command;
-            if(command==Command.OpenGuide && attempt==2){
-                input=Command.ScanGuide;
-                Tell("仍在主界面，改用 F3 扫描码打开指南");
-            }else if(command==Command.OpenGuide && attempt==3 && current.GuideIcon){
-                input=Command.ClickGuide;
-                Tell("快捷键未生效，复核右上角指南图标");
-            }else if(attempt>1)Tell("仍在"+current+"，再次"+label+"（"+attempt+"/"+limit+"）");
-            else if(hotkey)Tell(label);
-            Act(current,input);
+        for(int attempt=1;attempt<=MaxAttempts;attempt++){
+            if(attempt>1)Tell("仍在"+current+"，再次"+label+"（"+attempt+"/"+MaxAttempts+"）");
+            Act(current,command);
             current=io.Wait(phase,command==Command.Back?35:22,pages);
             if(goal.Contains(current.Page))return current;
-            Require(current.Page==from.Page && (hotkey||current.Token==from.Token),
-                    label+"时原页面内容已变，停止重复操作。");
+            Require(current.Token==from.Token,label+"时原页面内容已变，停止重复操作。");
         }
-        if(command==Command.OpenGuide)throw new InvalidOperationException("仍在主界面。请打开每日实训后选只领奖，勿重开挑战。");
         throw new InvalidOperationException(label+"未生效，仍在"+current+"。"+(settled?"已结算，可选只领奖继续。":""));
     }
-    State OpenMenu(Phase phase,Command command,string label,params Page[] goal){
-        var s=io.Wait(phase,20,goal.Concat(new[]{Page.World}).ToArray());
-        if(s.Page!=Page.World)return s;
-        return Navigate(s,command,phase,label,goal);
+    static readonly Page[] Menus={Page.World,Page.Phone,Page.Warp,Page.Daily,Page.Index,Page.Tasks,Page.Levels,Page.Ended};
+    State OpenMenu(Phase phase,Command command,params Page[] goal){
+        bool pass=command==Command.OpenPass;
+        string name=pass?"无名勋礼":"星际和平指南";
+        var pages=goal.Union(Menus).ToArray();
+        var s=io.Wait(phase,20,pages);
+        int clicks=0,phoneOpens=0;
+        bool usePhone=false;
+        while(!goal.Contains(s.Page)){
+            if(s.Page!=Page.World && s.Page!=Page.Phone){
+                Tell("打开"+name+"时识别到"+s+"，先返回角色主界面");
+                BackToWorld(s);
+                Require(phoneOpens==0,"手机菜单打开了非预期页面，未重试。请手动核对"+name+"入口。");
+                usePhone=true;
+                s=io.Wait(phase,20,Page.World);
+                continue;
+            }
+            Require(clicks<MaxAttempts,"未能打开"+name+"，请检查游戏内入口是否可用。");
+            if(s.Page==Page.World && (usePhone || clicks>=2 || s.MenuButton(command).IsEmpty)){
+                Require(phoneOpens<2,"未能打开手机菜单，请检查 Esc 和游戏内键鼠设置。");
+                usePhone=true;phoneOpens++;
+                Tell("从手机菜单查找"+name);
+                Act(s,Command.OpenPhone);
+            }else{
+                if(s.MenuButton(command).IsEmpty){
+                    BackToWorld(s);
+                    throw new InvalidOperationException(pass?"未找到无名勋礼。若尚未解锁或正在换期，请取消勾选勋礼后选只领奖。":
+                        "未找到星际和平指南，请确认已解锁并手动打开每日实训。");
+                }
+                Tell("复核并点击"+(s.Page==Page.World?"右上角":"手机菜单中的")+name+"图标");
+                Act(s,command);clicks++;
+            }
+            s=io.Wait(phase,22,pages);
+        }
+        return s;
     }
     State Guide(bool daily){
         var phase=daily?Phase.Training:Phase.Guide;
         var targets=new[]{Page.Daily,Page.Index,Page.List,Page.Entry};
-        var s=guideOpen?io.Wait(phase,20,targets):OpenMenu(phase,Command.OpenGuide,"准备打开指南，先核对 F3 状态",targets);
+        var s=guideOpen?io.Wait(phase,20,targets):OpenMenu(phase,Command.OpenGuide,targets);
         guideOpen=false;
         if(daily && s.IsGuide)s=Navigate(s,Command.ToDaily,phase,"切到每日实训",Page.Daily);
         if(!daily && !s.IsGuide)s=Navigate(s,Command.ToIndex,phase,"切到生存索引",Page.Index,Page.List,Page.Entry);
         return s;
     }
     void BackToWorld(State s){
-        if(s.Page==Page.Daily){
-            foreach(Command c in new[]{Command.CloseGuide,Command.Back,Command.ToggleGuide,Command.ScanBack}){
-                if(c==Command.CloseGuide && s.CloseX<0)continue;
-                Act(s,c);
-                s=io.Wait(Phase.Training,20,Page.World,Page.Daily,Page.Index);
-                if(s.Page==Page.World)return;
-                if(s.Page==Page.Index){BackToWorld(s);return;}
-            }
-            throw new InvalidOperationException("指南未关闭。请回到主界面后选只领奖继续。");
+        // Every individual Esc needs a fresh, recognized source. Stop on the
+        // first stable world frame, including when returning via the phone.
+        var pages=s.Page==Page.Prep?Menus.Concat(new[]{Page.Prep}).ToArray():Menus;
+        for(int i=0;i<MaxAttempts;i++){
+            if(s.Page==Page.World)return;
+            Require(pages.Contains(s.Page) || s.IsGuide,"当前画面不能自动返回主界面。");
+            bool close=i==0 && s.Page==Page.Daily && s.CloseX>=0;
+            var input=close?Command.CloseGuide:i==MaxAttempts-1?Command.ScanBack:Command.Back;
+            Tell("从"+s+"返回主界面（"+(i+1)+"/"+MaxAttempts+"）");
+            Act(s,input);
+            s=io.Wait(Phase.Return,25,pages);
         }
-        var phase=s.IsPass || s.Page==Page.Ended?Phase.Pass:s.Page==Page.Daily?Phase.Training:Phase.Return;
-        Navigate(s,Command.Back,phase,"返回主界面",Page.World);
+        Require(s.Page==Page.World,"多次返回后仍在"+s+"，已停止。请手动回到角色主界面。");
     }
     void Inspect(){
         State s=Guide(true);Tell("实训页已识别，未领取");
@@ -319,10 +341,9 @@ sealed class Flow {
                 enabled=false;
                 if(attempts>=MaxAutoAttempts){
                     if(++graceReads<=10)continue;
-                    throw new InvalidOperationException("鼠标和 V 键均未能开启自动战斗。请手动开启，结算后只领奖。");
+                    throw new InvalidOperationException("未能开启自动战斗。请手动开启，结算后只领奖。");
                 }
-                string method=attempts==1?"按 V":attempts==2?"按 V 键扫描码":"点击右上角图标";
-                Tell("自动战斗仍为灰色，准备"+method+"（"+(attempts+1)+"/"+MaxAutoAttempts+"）");
+                Tell("自动战斗仍为灰色，准备点击右上角图标（"+(attempts+1)+"/"+MaxAutoAttempts+"）");
                 if(io.TryAuto(state,attempts)){attempts++;skipped=0;}
                 else Require(++skipped<10,"自动战斗开关持续变化，未继续操作。");
             }else if(state.Page==Page.Auto){
@@ -552,7 +573,7 @@ sealed class Flow {
     }
     State CollectPass(bool check){
         var s=existingPass!=null?io.Wait(Phase.Pass,18,Page.Tasks,Page.Levels,Page.Ended):
-            OpenMenu(Phase.Pass,Command.OpenPass,"按 F2 打开无名勋礼",Page.Tasks,Page.Levels,Page.Ended);
+            OpenMenu(Phase.Pass,Command.OpenPass,Page.Tasks,Page.Levels,Page.Ended);
         if(s.Page!=Page.Ended){
             s=Visit(s,Page.Tasks,check);
             s=Visit(s,Page.Levels,check);

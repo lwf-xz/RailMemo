@@ -21,8 +21,8 @@ class Model : ILink {
     public Page StartingPage=Page.World;
     public bool NeedLeftScroll,UnreadableIndex,UnreadableList;
     public int LostGuide,LostPass,LostTab,LostBack,MaxPoints=500,IgnoreClose;
-    public bool ShowClose,HideGuide;
-    public static bool OpensGuide(Command c){return c==Command.OpenGuide || c==Command.ScanGuide || c==Command.ClickGuide;}
+    public bool ShowClose,HideGuide,HidePass,MissingPhoneApp,WarpInstead,ViaPhone;
+    public static bool OpensGuide(Command c){return c==Command.OpenGuide;}
     public bool StuckClaim,StuckDaily,StaleTasks,ExtraReceipt,Ended,FirstTask,RejectExit,IgnorePassBack;
     public int PassBacks,CloseRequests;
     public int SkipDailyReads,LostCards,LostGifts,DailyReads;
@@ -47,7 +47,13 @@ class Model : ILink {
         if(!allowed.Contains(page))throw new InvalidOperationException("模拟拦截 "+page+" / "+phase);
         Target t=Plan.T;
         State s=new State(page,page==Page.Entry||page==Page.Prep?t.Key:"");
-        if(page==Page.World)s.GuideIcon=!HideGuide;
+        if(page==Page.World){
+            if(!HideGuide)s.GuideButton=ScreenReader.GuideIcon;
+            if(!HidePass)s.PassButton=ScreenReader.PassIcon;
+        }
+        if(page==Page.Phone && !MissingPhoneApp){
+            s.GuideButton=new Point(1190,410);s.PassButton=new Point(1350,410);
+        }
         if(page==Page.Index){s.Power=UnreadableIndex?-1:Balance;s.Y=NeedLeftScroll?-1:628;}
         if(page==Page.List){s.Power=UnreadableList?-1:Balance;s.RowHash=scroll;}
         if(page==Page.Entry){
@@ -112,7 +118,9 @@ class Model : ILink {
         if(c==Command.Collect && LostClaim-->0)return;
         if(!Plan.IncludePass && (c==Command.OpenPass || c==Command.Collect || c==Command.Levels || c==Command.Tasks))
             throw new Exception("仅实训模式进入勋礼");
-        if(c==Command.ClickGuide && !s.GuideIcon)throw new Exception("不可点击未核实的指南");
+        if((c==Command.OpenGuide || c==Command.OpenPass) && !s.MatchesAction(s,c))throw new Exception("不可点击未核实的入口");
+        if(s.Page==Page.Warp && c!=Command.Back && c!=Command.ScanBack)throw new Exception("跃迁页只允许 Esc");
+        if(s.Page==Page.World && (c==Command.ScanBack || c==Command.Back))throw new Exception("已回到主界面，禁止多按 Esc");
         if(OpensGuide(c) && (Starts>0||Plan.Limit==0) && LostGuide>0){LostGuide--;return;}
         if(c==Command.OpenPass && LostPass>0){LostPass--;return;}
         if((c==Command.Tasks || c==Command.Levels || c==Command.ToDaily) && LostTab>0){LostTab--;return;}
@@ -120,7 +128,7 @@ class Model : ILink {
             PassBacks++;
             if(IgnorePassBack)return;
         }
-        if(page==Page.Daily && (c==Command.CloseGuide || c==Command.ToggleGuide || c==Command.ScanBack || c==Command.Back)
+        if(page==Page.Daily && (c==Command.CloseGuide || c==Command.ScanBack || c==Command.Back)
             && IgnoreClose>0){IgnoreClose--;return;}
         if(c==Command.Back && LostBack>0){LostBack--;return;}
         switch(c){
@@ -140,7 +148,9 @@ class Model : ILink {
                 else if(page==Page.Received && ExtraReceipt){ExtraReceipt=false;page=Page.Received;}
                 else page=after;
                 break;
-            case Command.OpenGuide:case Command.ScanGuide:case Command.ClickGuide:page=FromIndex?Page.Index:Page.Daily;break;
+            case Command.OpenGuide:
+                if(WarpInstead && page==Page.World){page=Page.Warp;break;}
+                page=FromIndex?Page.Index:Page.Daily;break;
             case Command.ToIndex:page=Page.Index;break;
             case Command.ToDaily:page=Page.Daily;break;
             case Command.SearchUp:case Command.SearchDown:NeedLeftScroll=false;break;
@@ -159,7 +169,7 @@ class Model : ILink {
                 break;
             case Command.Leave:page=AfterLeave;break;
             case Command.OpenPhone:
-                if(page!=Page.World || Plan.Check)throw new Exception("打开手机的状态错误");
+                if(page!=Page.World)throw new Exception("打开手机的状态错误");
                 page=Page.Phone;break;
             case Command.ToAssignment:
                 if(Plan.Check || !(page==Page.Phone && s.ClaimX>=0 || page==Page.Daily && s.AssignmentCard>=0))
@@ -173,8 +183,8 @@ class Model : ILink {
                 AssignmentReady=false;
                 if(!WithoutCredit){MaxPoints+=100;Remaining=1;}
                 page=NoReceipt?Page.Assignment:Page.Received;after=Page.Assignment;break;
-            case Command.CloseGuide:case Command.ToggleGuide:case Command.ScanBack:
-            case Command.Back:page=page==Page.Assignment?AssignmentReturn:Page.World;break;
+            case Command.CloseGuide:case Command.ScanBack:
+            case Command.Back:page=page==Page.Assignment?AssignmentReturn:ViaPhone && page!=Page.Phone?Page.Phone:Page.World;break;
             case Command.Card:
                 if(LostCards>0){LostCards--;break;}
                 if(!StuckDaily)Remaining--;break;
@@ -414,7 +424,7 @@ class Offline {
                 Driver.HoldMs(Phase.Return,Command.Back,new State(Page.Prep),w)>1500,"结算和菜单等待时间");
         var daily=new State(Page.Daily){Card=0,CardMask=1,Points=100};
         Require(Driver.HoldMs(Phase.Training,Command.Card,daily,daily)>=3500,"不能连点奖励");
-        Console.WriteLine("通过  结算后快捷键失效、任务页与等级页切换、连续弹窗、部分活跃度、只领奖与退出受阻");
+        Console.WriteLine("通过  结算后图标未响应、任务页与等级页切换、连续弹窗、部分活跃度、只领奖与退出受阻");
     }
     static void DailyRewards(){
         var t=Target.All[0];
@@ -682,7 +692,10 @@ class Offline {
         Click(selected);
         Require(results.Children.Count==17,"当前目标应能重新选择");
         Click(back);
-        Console.WriteLine("通过  六类 106 个目标逐条选择、搜索、筛选、返回、旧设置兼容、预算联动与预览限制");
+        RailApp.FitView(ui,new System.Windows.Size(1280,672));
+        ui.Measure(new System.Windows.Size(1280,672));
+        Require(ui.DesiredSize.Height<=617 && ui.DesiredSize.Width<=600,"小屏或高缩放下底部操作应完整显示");
+        Console.WriteLine("通过  六类 106 个目标逐条选择、搜索、筛选、返回、旧设置兼容、预算联动、预览限制和小屏尺寸");
     }
     static void Logic(){
         Require(Target.All.Select(t=>t.Key).Distinct().Count()==Target.All.Length,"重复副本");
@@ -784,6 +797,7 @@ class Offline {
                     phase==Phase.Guide?(name=="index1"||name=="hover"?Page.List:Page.Entry):
                     phase==Phase.Prepare?(name=="team"?Page.Team:Page.Prep):name=="off"?Page.Manual:name=="won"?Page.Success:Page.Auto;
                 Require(s.Page==expected,name+" "+s);
+                if(s.Page==Page.World)Require(s.PassButton==ScreenReader.PassIcon,"勋礼图标未识别 "+name);
                 if(s.Page==Page.Auto || s.Page==Page.Manual)BattleScreens(b,s.Page);
                 else if(phase!=Phase.Combat){
                     var other=ScreenReader.Read(b,t,Phase.Combat);
@@ -859,7 +873,20 @@ class Offline {
             var phone=ScreenReader.Read(b,t,Phase.Training);
             Require(phone.Page==Page.Phone && Math.Abs(phone.ClaimX-1200)<18 && Math.Abs(phone.ClaimY-496)<15,
                     "手机委托入口");
-            Console.WriteLine("通过  委托页、领取按钮、非委托页、派遣中、确认弹窗与手机菜单图片");
+            g.DrawString("星际和平指南",font,Brushes.White,1010,663);
+            g.DrawString("无名勋礼",font,Brushes.White,1325,663);
+            var apps=ScreenReader.Read(b,t,Phase.Guide);
+            Require(apps.Page==Page.Phone && Math.Abs(apps.GuideButton.X-1082)<20 &&
+                    Math.Abs(apps.PassButton.X-1375)<20 && ScreenReader.Read(b,t,Phase.Pass).Page==Page.Phone,
+                    "手机菜单必须认出独立的指南和勋礼入口");
+            g.Clear(bg);
+            g.DrawString("跃迁",font,Brushes.Gold,95,46);
+            Require(ScreenReader.Read(b,t,Phase.Login).Page==Page.Unknown,"孤立标题不能作为跃迁页处理");
+            g.DrawString("跃迁10次",font,Brushes.White,1383,938);
+            Require(ScreenReader.Read(b,t,Phase.Login).Page==Page.Warp,"已打开的跃迁页");
+            g.DrawString("是否消耗星琼",font,Brushes.White,719,520);
+            Require(ScreenReader.Read(b,t,Phase.Pass).Page==Page.Blocked,"跃迁确认框优先于菜单返回");
+            Console.WriteLine("通过  委托页、领取按钮、非委托页、派遣中、确认弹窗、跃迁及手机菜单图片");
         }
     }
     static void MockScreens(){
@@ -996,7 +1023,8 @@ class Offline {
     }
     static void RetryChecks(){
         foreach(Command action in Enum.GetValues(typeof(Command))){
-            var source=action==Command.ClickGuide?new State(Page.World){GuideIcon=true}:
+            var source=action==Command.OpenGuide || action==Command.OpenPass?
+                new State(Page.World){GuideButton=ScreenReader.GuideIcon,PassButton=ScreenReader.PassIcon}:
                 action==Command.Leave?new State(Page.Success){X=635,Y=973}:
                 new State(action==Command.StartBattle?Page.Team:Page.Entry,"same");
             var queue=new Queue<State>(new[]{new State(Page.Unknown),source,new State(Page.Unknown),source,source});
@@ -1091,8 +1119,7 @@ class Offline {
             var m=new Model{Balance=276,NoPowerAtEnd=true,LostGuide=2,MaxPoints=400,Remaining=3,
                 AssignmentReady=true,FromIndex=true};
             Sim(m,new Plan(t,budget));
-            Require(m.Inputs.Where(Model.OpensGuide).Reverse().Take(3).SequenceEqual(new[]{
-                Command.ClickGuide,Command.ScanGuide,Command.OpenGuide}) && m.AssignmentClicks==1 &&
+            Require(m.Inputs.Count(Model.OpensGuide)==(budget==0?3:4) && m.Inputs.Contains(Command.OpenPhone) && m.AssignmentClicks==1 &&
                 m.Inputs.Count(x=>x==Command.Gift)==1 && m.Result.Contains("500/500") &&
                 m.ExitPage==Page.Daily && m.Spent==(budget==0?0:240),"战后及续领必须完成实训，不能操作勋礼");
         }
@@ -1127,21 +1154,39 @@ class Offline {
         new Flow(oldResume.Plan,oldResume,true).Run();
         Require(oldResume.ExitPage==Page.Daily && oldResume.Inputs.Contains(Command.Gift) &&
             !oldResume.Inputs.Contains(Command.OpenPass),"旧版勋礼续领不得覆盖只领活跃度");
-        var hidden=new Model{HideGuide=true,LostGuide=4};
+        var hidden=new Model{HideGuide=true,MissingPhoneApp=true};
         Sim(hidden,new Plan(t,0),true);
-        Require(!hidden.Inputs.Contains(Command.ClickGuide) && !hidden.Inputs.Contains(Command.Exit),"图标不清不能盲点");
+        Require(!hidden.Inputs.Contains(Command.OpenGuide) && !hidden.Inputs.Contains(Command.Exit),"图标不清不能盲点");
         var pending=new Model{LostGifts=9};
         Sim(pending,new Plan(t,0),true);
         Require(pending.Exit==0 && pending.CloseRequests==0,"实训未确认应保留游戏");
         var check=new Model{LostGuide=2};
         Sim(check,new Plan(t,0,true));
-        Require(check.Exit==0 && !check.Inputs.Contains(Command.OpenPass) && check.Inputs.Contains(Command.ClickGuide),
+        Require(check.Exit==0 && !check.Inputs.Contains(Command.OpenPass) && check.Inputs.Contains(Command.OpenPhone),
             "检查模式不领勋礼、不下线");
         foreach(var s in new[]{new State(Page.World),new State(Page.Daily){Points=500,Gift=4},
             new State(Page.Daily){Points=500,Card=1},new State(Page.Daily){Points=500,Unclear=true},
             new State(Page.Daily){Points=500,Alert=true},new State(Page.Daily),new State(Page.Received)})
             Require(!s.DailyReadyForExit,"实训未核对不能退出");
-        Console.WriteLine("通过  仅实训、无勋礼、F3 两种输入失败后点击指南、已有委托、领盒后下线和未确认时保留游戏");
+        Console.WriteLine("通过  仅实训、无勋礼、图标未生效后切换手机菜单、已有委托、领盒后下线和未确认时保留游戏");
+    }
+    static void MenuRecovery(){
+        var t=Target.All[0];
+        var old=new Model{StartingPage=Page.Warp,LostBack=2,ViaPhone=true};
+        Sim(old,new Plan(t,0));
+        Require(old.Inputs.Take(5).SequenceEqual(new[]{Command.Back,Command.Back,Command.Back,Command.ScanBack,
+                Command.OpenGuide}),"跃迁页返回上限及到达主界面后立即停止");
+        var wrong=new Model{WarpInstead=true,ViaPhone=true,HidePass=true};
+        Sim(wrong,WithPass(t,40,true));
+        Require(wrong.Inputs.Take(5).SequenceEqual(new[]{Command.OpenGuide,Command.Back,Command.Back,
+                Command.OpenPhone,Command.OpenGuide}) && wrong.Inputs.Contains(Command.OpenPass),"意外进入跃迁后换入口");
+        var missing=new Model{HidePass=true,MissingPhoneApp=true};
+        Sim(missing,WithPass(t,0),true);
+        Require(missing.Collects==0 && !missing.Inputs.Contains(Command.OpenPass),"勋礼未解锁不得点击");
+        var changed=new State(Page.Phone){GuideButton=new Point(1300,500),PassButton=new Point(1440,500)};
+        changed.VerifyButtons(new State(Page.Phone){GuideButton=new Point(1302,503),PassButton=new Point(1300,500)});
+        Require(changed.PassButton.IsEmpty && !changed.GuideButton.IsEmpty,"手机图标换位后禁止点击");
+        Console.WriteLine("通过  跃迁返回、经手机菜单返回、指南和勋礼换入口、勋礼缺失及图标移位");
     }
     static void GuideCapture(string path){
         using(var shot=new Bitmap(path))
@@ -1150,7 +1195,7 @@ class Offline {
             using(var b=new Bitmap(canvas,1707,1067)){
                 foreach(var p in new[]{Phase.Login,Phase.Return,Phase.Training,Phase.Guide}){
                     var s=ScreenReader.Read(b,Target.All[0],p);
-                    Require(s.Page==Page.World && s.GuideIcon,"无勋礼主界面 "+p+" "+s);
+                    Require(s.Page==Page.World && s.GuideButton==ScreenReader.GuideIcon && s.PassButton.IsEmpty,"无勋礼主界面 "+p+" "+s);
                 }
                 using(var g=Graphics.FromImage(b))g.FillRectangle(Brushes.Black,1395,14,54,56);
                 Require(!ScreenReader.GuideButton(b),"遮挡图标不能操作");
@@ -1164,8 +1209,8 @@ class Offline {
         Require(IntPtr.Size==8 && Marshal.SizeOf(typeof(Driver.Input))==40,"Win64 INPUT 大小");
         IntPtr bytes=Marshal.AllocHGlobal(40);
         try{
-            foreach(ushort vk in new ushort[]{114,27,86,113,164}){
-                ushort physical=(ushort)(vk==114?0x3d:vk==27?1:vk==86?0x2f:vk==113?0x3c:0x38);
+            foreach(ushort vk in new ushort[]{27,164}){
+                ushort physical=(ushort)(vk==27?1:0x38);
                 foreach(ushort scan in new ushort[]{0,physical})foreach(bool up in new[]{false,true}){
                     var key=Driver.Input.Key(vk,scan,up);
                     Marshal.StructureToPtr(key,bytes,false);
@@ -1191,8 +1236,14 @@ class Offline {
                 preview.Shutdown();
                 return 0;
             }
+            if(args.Length==1 && args[0]=="--menus"){
+                MenuRecovery();
+                Task.Run(()=>AssignmentScreens()).GetAwaiter().GetResult();
+                return 0;
+            }
             NativeInput();
             DailyOnly();
+            MenuRecovery();
             if(args.Length>0 && args[0]=="--daily"){
                 Task.Run(()=>GuideCapture(args[1])).GetAwaiter().GetResult();
                 return 0;

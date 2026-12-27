@@ -6,7 +6,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 
 enum Page { Unknown, Blocked, Login, Monthly, Received, World, Daily, Index, List, Entry, Prep, Team,
-    Manual, Auto, Success, Failed, Tasks, Levels, LevelUp, Ended, ExitPrompt, Phone, Assignment }
+    Manual, Auto, Success, Failed, Tasks, Levels, LevelUp, Ended, ExitPrompt, Phone, Assignment, Warp }
 enum Phase { Login, Guide, Prepare, Combat, Return, Training, Pass, Closing }
 
 sealed class State {
@@ -16,7 +16,16 @@ sealed class State {
     public int Card=-1, Gift=-1, Points=-1, ClaimX=-1, ClaimY=-1;
     public bool Plus,Minus,Refill,Alert,TaskAlert;
     public int CardMask,GiftMask,AssignmentCard=-1;
-    public bool Unclear,GuideIcon;
+    public bool Unclear;
+    public Point GuideButton,PassButton;
+    public Point MenuButton(Command action){
+        return action==Command.OpenGuide?GuideButton:action==Command.OpenPass?PassButton:Point.Empty;
+    }
+    // The page can be stable while an icon disappears or the phone grid moves.
+    public void VerifyButtons(State prior){
+        if(!MatchesAction(prior,Command.OpenGuide))GuideButton=Point.Empty;
+        if(!MatchesAction(prior,Command.OpenPass))PassButton=Point.Empty;
+    }
     public bool DailyReadyForExit {
         get{return Page==Page.Daily && Points>=0 && Points<=500 && !Alert && !Unclear &&
             Card<0 && Gift<0 && CardMask==0 && GiftMask==0;}
@@ -61,7 +70,11 @@ sealed class State {
         return HasExit && next.HasExit && Math.Abs(X-next.X)<=6 && Math.Abs(Y-next.Y)<=5;
     }
     public bool MatchesAction(State next,Command action){
-        if(action==Command.ClickGuide)return Page==Page.World && next.Page==Page.World && GuideIcon && next.GuideIcon;
+        if(action==Command.OpenGuide || action==Command.OpenPass){
+            if(next.Page!=Page || (Page!=Page.World && Page!=Page.Phone))return false;
+            var a=MenuButton(action);var b=next.MenuButton(action);
+            return !a.IsEmpty && !b.IsEmpty && Math.Abs(a.X-b.X)<=8 && Math.Abs(a.Y-b.Y)<=6;
+        }
         if(action==Command.Leave)return SameExit(next) &&
             (Power<0 || next.Power<0 || next.Power==Power || next.Power==Power+1) &&
             (Runs<1 || next.Runs<1 || next.Runs==Runs);
@@ -88,6 +101,7 @@ sealed class State {
             case Page.Monthly: value="列车补给";break;
             case Page.Received: value="获得物品";break;
             case Page.World: value="大世界";break;
+            case Page.Warp: value="跃迁页";break;
             case Page.Daily: value="每日实训"+(Points>=0?" · 活跃度 "+Points:"");break;
             case Page.Index: value="生存索引";break;
             case Page.List: value="副本列表";break;
@@ -104,7 +118,7 @@ sealed class State {
             case Page.Ended: value="勋礼已结束";break;
             case Page.ExitPrompt: value="退出游戏确认";break;
             case Page.Assignment: value=ClaimX<0?"委托页":"委托页有领取奖励按钮";break;
-            case Page.Phone: value=ClaimX<0?"手机菜单":"手机菜单已找到委托";break;
+            case Page.Phone: value="手机菜单";break;
         }
         return value+(Info==""?"":" · "+Info)+(Power<0?"":" · "+Power+"/300")+
             (Runs<1?"":" · "+Runs+" 次")+(Cost<0?"":" · "+Cost+" 点");
@@ -325,8 +339,21 @@ static partial class ScreenReader {
             }
         }
     }
+    static bool WarpScreen(Bitmap b,string title){
+        // OCR can drop the short two-character heading. In that case require
+        // both the single and ten-pull controls in the lower action bar.
+        if(title.Length>0 && !title.Contains("迁"))return false;
+        foreach(var scale in new[]{1,2}){
+            var bar=Clean(Area(b,850,805,843,246,scale));
+            bool single=Regex.IsMatch(bar,"跃迁(1|一)次"),ten=Regex.IsMatch(bar,"跃迁(10|十)次");
+            if(!single && !ten)continue;
+            return (single && ten) || title.Contains("跃迁") ||
+                Match(b,24,22,460,106,"跃迁",2,1) || Match(b,70,40,90,40,"^跃迁$",4);
+        }
+        return false;
+    }
     static bool UnsafePrompt(string center){
-        return Regex.IsMatch(center,@"验证码|登录账号|重新登录|短信验证|扫码登录|安全验证|请输入密码|支付|补充开拓力|恢复开拓力|是否使用|确认购买|是否消耗|是否退出|网络异常|重试|背包已满|达到上限.{0,5}分解|资源更新|断开连接|自选奖励|请选择|取消.{0,15}(确定|确认)");
+        return Regex.IsMatch(center,@"验证码|登录账号|重新登录|短信验证|扫码登录|安全验证|请输入密码|支付|补充开拓力|恢复开拓力|是否使用|确认购买|是否消耗|是否退出|是否.{0,10}(跃迁|兑换|购买)|确认(跃迁|兑换)|消耗.{0,10}(星琼|古老梦华|专票|通票)|网络异常|重试|背包已满|达到上限.{0,5}分解|资源更新|断开连接|自选奖励|请选择|取消.{0,15}(确定|确认)");
     }
     public static State Read(Bitmap b,Target t,Phase phase){
         return ReadWithContext(b,t,phase,false);
@@ -354,15 +381,22 @@ static partial class ScreenReader {
             if(popup!=null)return popup;
         }
         bool guideIcon=GuideButton(b);
-        if(World(b,guideIcon))return new State(Page.World){GuideIcon=guideIcon};
+        if(World(b,guideIcon))return new State(Page.World){
+            GuideButton=guideIcon?GuideIcon:Point.Empty,
+            PassButton=PassButton(b)?PassIcon:Point.Empty
+        };
         string title=Clean(Area(b,36,43,168,59));
-        // A user may retry from the guide left open by a previous run.
-        if(phase==Phase.Login && title.Contains("无名勋礼"))return Honor(b,title);
-        if(phase==Phase.Login && !title.Contains("星际和平指南")){
-            if(title.Contains(t.Cave?"侵蚀隧洞":"拟造花萼"))return Prepare(b,t,true);
-            return Login(b,center);
+        // Recover only from identified menus. A Warp screen can only authorize Esc.
+        if(phase!=Phase.Prepare && !title.Contains("星际和平指南")){
+            if(title.Contains("无名勋礼") || title.Contains("无名客的赠礼"))return Honor(b,title);
+            if(WarpScreen(b,title))return new State(Page.Warp);
+            if(phase==Phase.Login){
+                if(title.Contains(t.Cave?"侵蚀隧洞":"拟造花萼"))return Prepare(b,t,true);
+                var login=Login(b,center);
+                return login.Page!=Page.Unknown?login:Phone(b)??login;
+            }
+            if(phase==Phase.Pass)return Phone(b)??Honor(b,title);
         }
-        if(phase==Phase.Pass)return Honor(b,title);
         if(phase==Phase.Prepare||phase==Phase.Return){
             if(title.Contains(t.Cave?"侵蚀隧洞":"拟造花萼"))return Prepare(b,t,phase==Phase.Return);
             if(phase==Phase.Prepare && !title.Contains("星际和平指南")){
@@ -372,7 +406,7 @@ static partial class ScreenReader {
         }
         if(!title.Contains("星际和平指南")){
             if(phase==Phase.Training)return AssignmentOrPhone(b,title,center);
-            return new State(Page.Unknown);
+            return Phone(b)??new State(Page.Unknown);
         }
         if(title.Contains("每日实训") && Light(b,280,232)>180 && Light(b,389,233)<110 &&
             new[]{612,836,1063,1305}.Count(x=>Light(b,x,358)>175)>=3)
