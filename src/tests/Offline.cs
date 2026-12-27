@@ -373,6 +373,19 @@ class Offline {
         Require(!entry.MatchesAction(entryHover,Command.SelectRow),"入口移到另一行");
         var ready=new State(Page.Prep,frost.Key){Power=143,Cost=40,Runs=1};
         Require(!ready.MatchesAction(new State(Page.Prep,frost.Key){Power=143,Cost=80,Runs=2},Command.Challenge),"禁止超出一轮设置");
+        foreach(int balance in new[]{275,315}){
+            var run=new Model{StartingPage=Page.Index,NeedLeftScroll=true,Balance=balance};
+            Sim(run,new Plan(frost,-1));
+            Require(run.Starts==1 && run.Spent==240 && run.Balance==balance-240 &&
+                    run.Inputs.Count(c=>c==Command.Plus)==5,"余额 "+balance+" 时六连战或结余错误");
+        }
+        Require(new Plan(frost,80).Runs(315)==2 && new Plan(frost,0).Runs(315)==0,"超出自然恢复上限不能突破预算");
+        Require(ScreenReader.PowerText("315／300")==315 && ScreenReader.PowerText("315/12")==-1 &&
+                ScreenReader.PowerText("1315/300")==-1 && ScreenReader.PowerText("31/30")==-1,"余额格式错误");
+        Require(ScreenReader.RunsText("挑战次数 厶",6)==4 && ScreenReader.RunsText("挑战次数：2厶",24)==24 &&
+                ScreenReader.RunsText("挑战次数：2厶",6)==-1,"次数范围错误");
+        Require(ScreenReader.PriceText("×厶0")==40 && ScreenReader.PriceText("x2厶0")==240 &&
+                ScreenReader.PriceText("×0")==-1 && ScreenReader.PriceText("×400")==-1,"费用格式错误");
         var check=new Model{StartingPage=Page.Index,NeedLeftScroll=true,Balance=143};
         Sim(check,WithPass(frost,40,true));
         Require(check.Inputs.Take(6).SequenceEqual(new[]{Command.SearchDown,Command.SelectCategory,Command.ScrollDown,
@@ -822,6 +835,31 @@ class Offline {
                     Require(s.Power==300 && s.Runs==(name=="prep1"?1:6) && s.Cost==40*s.Runs && s.Refill && s.Plus==(s.Runs==1),"费用错误");
                     Require(ScreenReader.Read(b,Target.All[1],phase).Page!=Page.Prep,"误认错误副本");
                 }
+                if(name=="prep1" || name=="prep6" || name=="team"){
+                    foreach(int width in new[]{1280,1920,2560})
+                    using(var resized=new Bitmap(b,width,width*5/8))
+                    using(var normalized=new Bitmap(resized,1707,1067)){
+                        var view=ScreenReader.Read(normalized,t,Phase.Prepare);
+                        Require(view.Page==s.Page && view.Cost==s.Cost && view.Runs==s.Runs &&
+                                view.Power==s.Power && view.Plus==s.Plus,name+" 重采样 "+width+" "+view);
+                    }
+                    if(name=="prep1"){
+                        using(var covered=new Bitmap(b)){
+                            using(var g=Graphics.FromImage(covered))g.FillRectangle(Brushes.White,1223,949,41,40);
+                            var missing=ScreenReader.Read(covered,t,Phase.Prepare);
+                            Require(missing.Page==Page.Unknown && missing.IncompletePrep && missing.Cost<0 &&
+                                    missing.Runs==1 && !missing.Plus,"不能按次数猜测费用");
+                            using(var six=new Bitmap(Path.Combine(path,"prep6.png")))
+                            using(var g=Graphics.FromImage(covered)){
+                                var price=new Rectangle(1207,950,64,39);
+                                g.DrawImage(six,price,price,GraphicsUnit.Pixel);
+                            }
+                            var mismatch=ScreenReader.Read(covered,t,Phase.Prepare);
+                            Require(mismatch.Page==Page.Unknown && mismatch.Runs==1 && mismatch.Cost==240 &&
+                                    !mismatch.Plus,"费用与次数不一致不得进入调次");
+                        }
+                    }
+                }
                 if(s.Page==Page.Success)Require(s.Power==60 && s.Runs==6,"结算错误");
                 if(name=="index1"||name=="index2"){
                     var choices=name=="index1"?Target.All.Skip(1).Take(4):Target.All.Skip(14).Take(3);
@@ -897,6 +935,9 @@ class Offline {
             g.Clear(Color.FromArgb(30,34,48));
             foreach(Phase p in Enum.GetValues(typeof(Phase)))Require(ScreenReader.Read(b,t,p).Page==Page.Unknown,"黑屏误识别");
             using(var n=new Font("Microsoft YaHei UI",18,FontStyle.Bold,GraphicsUnit.Pixel)){
+                g.DrawString("315/300",n,Brushes.White,1456,55);
+                Require(ScreenReader.Power(b)==315,"超过自然恢复上限的余额应保留原值");
+                g.Clear(Color.FromArgb(30,34,48));
                 g.DrawString("0/12",n,Brushes.White,1480,55);
                 Require(ScreenReader.Power(b)==-1,"不能把沉浸器数量当成开拓力");
                 g.DrawString("133/300",n,Brushes.White,1308,55);

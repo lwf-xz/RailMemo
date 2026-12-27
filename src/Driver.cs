@@ -165,7 +165,7 @@ sealed class Driver : ILink,IDisposable {
     }
     public string Run(bool honorOnly=false){
         plan.RequireRunnable();
-        Write("v1.0.1  "+(plan.Check?"检查":"日常")+"  "+plan.T.Key+"  "+plan.Label+
+        Write("v1.0.2  "+(plan.Check?"检查":"日常")+"  "+plan.T.Key+"  "+plan.Label+
             (plan.IncludePass?"  ·  实训和无名勋礼":"  ·  仅每日实训（勋礼关闭）")+(plan.Check?"":plan.ExitAfter?"  ·  领奖后退出":"  ·  保留游戏"));
         try{
             Launch();
@@ -320,7 +320,7 @@ sealed class Driver : ILink,IDisposable {
         var timer=Stopwatch.StartNew();
         State prior=null,now=null;
         long since=0;
-        int missingPower=0;
+        long missingPowerSince=-1,incompleteSince=-1,nextPrepLog=0;
         bool pending=false;
         long nextCombatLog=3500;
         while(timer.Elapsed.TotalSeconds<seconds){
@@ -329,11 +329,26 @@ sealed class Driver : ILink,IDisposable {
             // Scrolling the left categories is free. A verified balance is mandatory
             // once the selected category is visible, before entering any dungeon.
             if(current==Phase.Guide && (now.Page==Page.List||now.Page==Page.Entry) && now.Power<0){
-                if(++missingPower==1)Report(level,"已定位副本分类，正在复核右上角开拓力");
-                if(timer.Elapsed.TotalSeconds>=Math.Min(10,seconds-1))throw new InvalidOperationException("副本列表已打开，但没有读到一致的开拓力 /300。未进入挑战。");
+                if(missingPowerSince<0){
+                    missingPowerSince=timer.ElapsedMilliseconds;
+                    Report(level,"已定位副本分类，正在复核右上角开拓力");
+                }
+                if(timer.ElapsedMilliseconds-missingPowerSince>=10000)throw new InvalidOperationException("副本列表已打开，但没有读到一致的开拓力 /300。未进入挑战。");
                 prior=null;continue;
             }
-            missingPower=0;
+            missingPowerSince=-1;
+            // Only shorten the wait for a recognized target and difficulty.
+            // Teleportation and loading screens keep the full timeout.
+            if(current==Phase.Prepare && now.IncompletePrep){
+                long ms=timer.ElapsedMilliseconds;
+                if(incompleteSince<0){incompleteSince=ms;nextPrepLog=ms+1800;}
+                if(ms-incompleteSince>=10000)
+                    throw new InvalidOperationException("挑战设置连续 10 秒未能核实，"+now+"。未提交挑战。");
+                if(ms>=nextPrepLog){
+                    Report(level,"正在复核挑战设置，"+now+"，暂不点击");
+                    pending=true;nextPrepLog=ms+4000;
+                }
+            }else incompleteSince=-1;
             if(current==Phase.Combat && timer.ElapsedMilliseconds>=nextCombatLog){
                 nextCombatLog=timer.ElapsedMilliseconds+8000;
                 Report(level,now.Page==Page.Unknown?"正在核对战斗和结算，"+now.Info:"当前"+now);

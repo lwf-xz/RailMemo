@@ -95,9 +95,9 @@ static partial class ScreenReader {
         if(m.Success && Int32.TryParse(m.Groups[1].Value,out n) && n<=max)return n;
         return -1;
     }
-    static int PowerText(string raw){
+    internal static int PowerText(string raw){
         var clean=Clean(raw).TrimEnd('\\','+','＋').Replace('厶','4');
-        return Count(clean,@"^([0-9]{1,3})/300$",300);
+        return Count(clean,@"^([0-9]{1,3})/300$",Plan.MaxReadablePower);
     }
     // Ornament extraction adds a resource with a 12-unit cap to the right of power.
     // Check the denominator, and accept only matching reads at two different scales.

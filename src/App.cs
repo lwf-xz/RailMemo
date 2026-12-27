@@ -13,9 +13,9 @@ using System.Windows.Controls;
 
 [assembly: AssemblyTitle("星穹便笺")]
 [assembly: AssemblyProduct("RailMemo")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyInformationalVersion("1.0.2")]
 
 enum PriorBattle { None, Unconfirmed, Settled, PendingDaily, PendingPass }
 // Do not preselect another stamina spend after an interrupted submission.
@@ -301,7 +301,7 @@ sealed class RailApp {
     }
     public void Show(Application app){
         FitView(view,SystemParameters.WorkArea.Size);
-        window=new Window{Title="星穹便笺  v1.0.1",Content=view,WindowStartupLocation=WindowStartupLocation.CenterScreen,
+        window=new Window{Title="星穹便笺  v1.0.2",Content=view,WindowStartupLocation=WindowStartupLocation.CenterScreen,
             SizeToContent=SizeToContent.WidthAndHeight,ResizeMode=ResizeMode.CanMinimize,Background=BrushOf("#F2F5F7")};
         window.Closing+=(s,e)=>{if(stop!=null){stop.Cancel();e.Cancel=true;}};
         app.Run(window);
@@ -309,7 +309,7 @@ sealed class RailApp {
     [STAThread] public static int Main(){
         bool first;
         using(var single=new Mutex(true,@"Local\RailDailyLocal_2412",out first)){
-            if(!first){MessageBox.Show("星穹便笺已经打开。若刚更新，请先关闭旧版助手，再打开新版。游戏不用关。","星穹便笺 v1.0.1");return 1;}
+            if(!first){MessageBox.Show("星穹便笺已经打开。若刚更新，请先关闭旧版助手，再打开新版。游戏不用关。","星穹便笺 v1.0.2");return 1;}
             try{
                 var application=new Application();
                 new RailApp().Show(application);

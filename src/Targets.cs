@@ -212,8 +212,11 @@ sealed class Plan {
         return new Plan(T,Budget,inspect,includePass:includePass,exitAfter:exitAfter);
     }
     public int Limit {get{return Budget<0?T.Max*T.Unit:Budget;}}
+    // The HUD shows up to three digits before /300. Natural recovery and
+    // the spending limit are independent of the displayed balance.
+    internal const int MaxReadablePower=999;
     public int Runs(int power){
-        if(power<0 || power>300)throw new InvalidOperationException("未能核实当前开拓力。");
+        if(power<0 || power>MaxReadablePower)throw new InvalidOperationException("未能核实当前开拓力。");
         return Math.Min(power,Limit)/T.Unit;
     }
     public string Label {

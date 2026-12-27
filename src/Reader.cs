@@ -16,7 +16,7 @@ sealed class State {
     public int Card=-1, Gift=-1, Points=-1, ClaimX=-1, ClaimY=-1;
     public bool Plus,Minus,Refill,Alert,TaskAlert;
     public int CardMask,GiftMask,AssignmentCard=-1;
-    public bool Unclear;
+    public bool Unclear,IncompletePrep;
     public Point GuideButton,PassButton;
     public Point MenuButton(Command action){
         return action==Command.OpenGuide?GuideButton:action==Command.OpenPass?PassButton:Point.Empty;
@@ -232,29 +232,72 @@ static partial class ScreenReader {
         return Match(b,1065,108,532,47,head.Split(new[]{"难度"},StringSplitOptions.None)[0]+"$",2,3) &&
                Match(b,1075,154,129,36,"^难度"+t.Difficulty+"$",3,2,4);
     }
+    // Read the actual price independently of the slider. OCR sometimes drops
+    // the 4 in ×240, or returns ×厶0, especially next to the resource icon.
+    internal static int PriceText(string raw){
+        return Count(Clean(raw).Replace('厶','4'),@"^[x×X]?([1-9][0-9]{1,2})$",240);
+    }
+    static int ReadPrice(Bitmap b,int width,int scale,bool digitsOnly){
+        string text=digitsOnly?Area(b,1224,954,39,32,scale):Area(b,1207,950,63,39,scale);
+        int value=PriceText(text);
+        if(value<100 && width>24 || value>=100 && width<22)return -1;
+        return value;
+    }
+    static int ChallengePrice(Bitmap b){
+        int left=1263,right=1223;
+        for(int x=1224;x<1263;x++){
+            int ink=0;
+            for(int y=958;y<=981;y++){
+                // The separator is a column of dots, not a continuous stroke.
+                ink=Light(b,x,y)<145?ink+1:0;
+                if(ink>=4){left=Math.Min(left,x);right=x;break;}
+            }
+        }
+        // Ignore the multiplier and dotted separator. A wide three-digit
+        // price cannot be 20 even if two OCR scales omit the middle digit.
+        int width=right-left+1;
+        if(width<12 || width>37)return -1;
+        int candidate=-1,votes=0;
+        foreach(int scale in new[]{3,4,2,5,6}){
+            int read=ReadPrice(b,width,scale,false);
+            if(read<0)read=ReadPrice(b,width,scale,true);
+            if(read<0)continue;
+            if(candidate>=0 && read!=candidate)return -1;
+            candidate=read;
+            if(++votes==2)return candidate;
+        }
+        return -1;
+    }
+    internal static int RunsText(string raw,int max){
+        return Count(Clean(raw).Replace('厶','4'),@"^挑战次数[：:]?([1-9]|1[0-9]|2[0-4])$",max);
+    }
     static State Prepare(Bitmap b,Target t,bool returning){
         if(!Heading(b,t))return new State(Page.Unknown,"请核对 "+t.Name+" 和难度 "+t.Difficulty);
         if(returning)return new State(Page.Prep,t.Name+" · 已返回挑战设置");
-        int runs=-1, cost=-1;
+        int runs=-1;
         foreach(int scale in new[]{3,2,4,1}){
-            if(runs<1)runs=Count(Area(b,1320,847,114,32,scale),@"^挑战次数[：:]?([1-9]|1\d|2[0-4])$",t.Max);
-            if(runs<1)runs=Count(Area(b,1298,846,151,34,scale),@"^挑战次数[：:]?([1-9]|1\d|2[0-4])$",t.Max);
-            if(cost<1)cost=Count(Area(b,1207,950,63,39,scale),@"^[x×X]?([1-9]\d{1,2})$",240);
-            if(cost>0 && runs>0)break;
+            runs=RunsText(Area(b,1320,847,114,32,scale),t.Max);
+            if(runs<1)runs=RunsText(Area(b,1298,846,151,34,scale),t.Max);
+            if(runs>0)break;
         }
-        int p=Power(b);
-        if(runs<1 || cost!=runs*t.Unit || p<0)
-            return new State(Page.Unknown,"次数、费用和余额未读全"){Power=p,Runs=runs,Cost=cost};
+        int cost=ChallengePrice(b),p=Power(b);
+        var issues=new List<string>();
+        if(runs<1)issues.Add("未读清挑战次数");
+        if(cost<1)issues.Add("未能确认挑战按钮左侧的费用");
+        else if(runs>0 && cost!=runs*t.Unit)issues.Add("费用与次数不符，应为 "+runs*t.Unit+" 点");
+        if(p<0)issues.Add("未读清右上角开拓力 /300");
         // The position is independent evidence for the number shown by OCR.
-        if(t.Cave){
+        if(t.Cave && runs>0){
             int pos=1195+(runs-1)*71;
             if(Light(b,pos,885)<190 || (runs==6 && Light(b,1618,885)>158) || Light(b,98,630)<160)
-                return new State(Page.Unknown,"滑块或难度不符");
+                issues.Add("滑块或难度不符");
         }
+        if(issues.Count==0 && cost<=p && !(Active(b,1394,970) && Match(b,1410,943,126,54,"^挑战$",3,2,1)))
+            issues.Add("未看到挑战按钮");
+        if(issues.Count>0)
+            return new State(Page.Unknown,String.Join("，",issues)){Power=p,Runs=runs,Cost=cost,IncompletePrep=true};
         var sw=b.GetPixel(1629,824);
         bool bright=sw.R>200 && sw.G>140 && sw.B<170 && Light(b,1653,823)>200;
-        bool canStart=Active(b,1394,970) && Match(b,1410,943,126,54,"^挑战$",3,2,1);
-        if(cost<=p && !canStart)return new State(Page.Unknown,"未看到挑战按钮");
         return new State(Page.Prep,t.Key){Power=p,Runs=runs,Cost=cost,Refill=bright,
             Plus=Active(b,1636,885),Minus=Active(b,1110,885)};
     }
@@ -311,14 +354,17 @@ static partial class ScreenReader {
         // Keep all four checks. Alternate crops avoid including the adjacent
         // elemental icons or the animated border of the start button.
         if(!Active(b,1400,968))return new State(Page.Unknown,"开始挑战按钮未亮起");
-        if(!Match(b,1450,115,92,44,"建议属性",3,2) &&
-           !Match(b,1448,120,97,32,"建议属性",4,2,1))
+        if(!Match(b,1450,115,92,44,"建议属性",3,2,1) &&
+           !Match(b,1448,120,97,32,"建议属性",4,2,1) &&
+           !(Match(b,1450,115,92,44,"^建议[届屈]性$",3,4) &&
+             Match(b,1448,120,97,32,"^建议[届屈]性$",2,5)))
             return new State(Page.Unknown,"未读清建议属性");
         if(!Match(b,1100,947,137,46,"编队",3,2) &&
            !Match(b,1111,952,119,36,"编队",4,2,1))
             return new State(Page.Unknown,"未读清快速编队");
         if(!Match(b,1422,944,140,50,"开始.?战",3,2) &&
-           !Match(b,1434,951,111,36,"开始.?战",5,4,2,1))
+           !Match(b,1434,951,111,36,"开始.?战",5,4,2,1) &&
+           !Match(b,1429,948,119,44,"^开始挑?战$",5,3))
             return new State(Page.Unknown,"未读清开始挑战");
         return new State(Page.Team,"沿用当前已选队伍");
     }
@@ -386,25 +432,33 @@ static partial class ScreenReader {
             PassButton=PassButton(b)?PassIcon:Point.Empty
         };
         string title=Clean(Area(b,36,43,168,59));
+        // A blurred title may lose a character next to the icon. Read the
+        // text on its own. The selected tab or stage heading is still required.
+        bool guide=title.Contains("星际和平指南") ||
+            ((title.Contains("每日实训") || title.Contains("生存索引")) && Match(b,82,37,118,32,"际和平指南",2,5));
+        string category=t.Cave?"侵蚀隧洞":"拟造花萼";
+        bool stage=title.Contains(category) ||
+            ((phase==Phase.Prepare || phase==Phase.Return || phase==Phase.Login) &&
+             !guide && !title.Contains("队伍") && Match(b,85,41,186,58,category,3,2,4));
         // Recover only from identified menus. A Warp screen can only authorize Esc.
-        if(phase!=Phase.Prepare && !title.Contains("星际和平指南")){
+        if(phase!=Phase.Prepare && !guide){
             if(title.Contains("无名勋礼") || title.Contains("无名客的赠礼"))return Honor(b,title);
             if(WarpScreen(b,title))return new State(Page.Warp);
             if(phase==Phase.Login){
-                if(title.Contains(t.Cave?"侵蚀隧洞":"拟造花萼"))return Prepare(b,t,true);
+                if(stage)return Prepare(b,t,true);
                 var login=Login(b,center);
                 return login.Page!=Page.Unknown?login:Phone(b)??login;
             }
             if(phase==Phase.Pass)return Phone(b)??Honor(b,title);
         }
         if(phase==Phase.Prepare||phase==Phase.Return){
-            if(title.Contains(t.Cave?"侵蚀隧洞":"拟造花萼"))return Prepare(b,t,phase==Phase.Return);
-            if(phase==Phase.Prepare && !title.Contains("星际和平指南")){
+            if(stage)return Prepare(b,t,phase==Phase.Return);
+            if(phase==Phase.Prepare && !guide){
                 if(title.Contains("队伍") || Match(b,86,41,61,29,"队伍",4,2,1))return Team(b);
                 return new State(Page.Unknown,"未读清挑战设置或队伍标题");
             }
         }
-        if(!title.Contains("星际和平指南")){
+        if(!guide){
             if(phase==Phase.Training)return AssignmentOrPhone(b,title,center);
             return Phone(b)??new State(Page.Unknown);
         }
