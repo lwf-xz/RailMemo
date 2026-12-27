@@ -1,6 +1,7 @@
 # 星穹便笺 · RailMemo
 
 一款面向《崩坏：星穹铁道》国服 PC 端的非官方 Windows 工具。可以按材料名查副本、计算开拓力用量，也可以在游戏前台执行一轮日常。当前版本为 **v1.0.0**，采用 [GPL-3.0-only](LICENSE) 许可证。
+最新下载链接：https://github.com/lwf-xz/RailMemo/releases/latest
 
 > [!WARNING]
 > **自动操作有账号处罚风险。** [米哈游《崩坏：星穹铁道》公平运营声明](https://sr.mihoyo.com/news/111246?nav=news&type=notice)明确禁止使用脚本等工具。自动完成任务可能导致扣除违规收益、冻结账号或永久封禁。使用本地画面识别和模拟键鼠同样存在风险。本项目与米哈游无隶属或合作关系。
